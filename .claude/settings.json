@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "command": "powershell.exe -STA -ExecutionPolicy Bypass -File ~/.claude/hooks/save-clipboard-image.ps1",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  },
+  "enableWorkflows": true,
+  "env": {
+    "MIMO_API_KEY": "",
+    "TAVILY_API_KEY": "",
+    "GITHUB_TOKEN": ""
+  },
+  "includeCoAuthoredBy": false
+}
