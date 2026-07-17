@@ -1,31 +1,21 @@
 # Project Name
 
-> Brief description
+> One-line description
 
-## Quick Start
+## Tech Stack
+
+- Framework:
+- Language:
+- Database:
+
+## Getting Started
 
 ```bash
-# commands to get started
+# commands
 ```
 
-## Structure
+## Conventions
 
-- `/src` — Source code
-- `/tests` — Tests
-- `/docs` — Documentation
-- `/scripts` — Build/deploy scripts
-
-## Rules
-
-- Keep functions under 50 lines
-- One responsibility per file
-- Test all public APIs
-- No hardcoded secrets
-
-## Commands
-
-| Command | Description |
-|---------|-------------|
-| `npm start` | Run development server |
-| `npm test` | Run tests |
-| `npm run build` | Build for production |
+- Coding style
+- Commit format
+- Testing requirements

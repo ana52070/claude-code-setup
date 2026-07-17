@@ -1,10 +1,13 @@
-node_modules/
-dist/
+# Sensitive config
+config/settings.local.json
 .env
 .env.*
-*.local
-__pycache__/
-*.pyc
+
+# Skill runtime data
+**/data/
+**/*.db
+**/node_modules/
+
+# OS
 .DS_Store
 Thumbs.db
-*.log

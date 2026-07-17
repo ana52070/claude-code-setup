@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>第 1 课：从传感器到轮子 — 一条数据的完整旅程</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <base href="../">
+</head>
+<body>
+
+<div class="lesson-header">
+  <h1>📡 第 1 课：从传感器到轮子</h1>
+  <div class="meta">一条数据的完整旅程 · 适用版本：v1（当前）</div>
+</div>
+
+<blockquote>
+  <strong>🎯 本课目标</strong>
+  <p>学完本课后，你应该能回答：<br>
+  • 整个系统有多少个 ROS2 节点？各自叫什么名字？<br>
+  • 从传感器到最终速度指令，数据经历了哪些处理步骤？<br>
+  • 每个步骤之间用什么"语言"（话题类型）通信？</p>
+</blockquote>
+
+<h2>一、引子：按下启动按钮后发生什么？</h2>
+
+<p>想象一下你刚把机器人放在校园路上，接通电源，执行了：</p>
+
+<pre><code>ros2 launch carplanning_code bringup.launch.py</code></pre>
+
+<p>在接下来的 10 秒里，20 个节点梯次启动。当一切就绪后，你用下面这个命令告诉机器人"去那个地方"：</p>
+
+<pre><code>ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+  "{pose: {header: {frame_id: 'map'}, pose: {position: {x: 5.0, y: -1.0, z: 0.0}}}}"</code></pre>
+
+<p>机器人收到了目标，开始感知、思考、行动。以下就是数据在它"大脑"里的完整旅程。</p>
+
+<h2>二、一张图看懂全局</h2>
+
+<div class="flow">┌─────────────────────────────────────────────────────────────────────────┐
+│                          一、传感器层                                     │
+│                                                                          │
+│  底盘驱动            Livox Mid-360          UM982 RTK-GPS                │
+│  driver_node         livox_ros_driver2      um982_ros2_driver            │
+│     │                      │                       │                     │
+│     ├─ /odom (10Hz)       ├─ /livox/lidar          ├─ /gps/fix           │
+│     │  Odometry           │  PointCloud2           │  NavSatFix          │
+│     │  协方差=0 ❌        │  (3D 点云)             │  (经纬度)           │
+│     │                     │                         │                     │
+│     ├─ /imu/data_raw      │                         │                     │
+│     │  Imu                │                         │                     │
+│     │  协方差=0 ❌        │                         │                     │
+└─────┼─────────────────────┼─────────────────────────┼─────────────────────┘
+      │                     │                         │
+      ▼                     │                         │
+┌─────────────────────┐     │                         │
+│  二、协方差注入层    │     │                         │
+│                     │     │                         │
+│ covariance_relay    │     │                         │
+│ /odom → /odom/relay │     │                         │
+│ /imu  → /imu/relay  │     │                         │
+└─────────┬───────────┘     │                         │
+          │                 │                         │
+          ▼                 ▼                         ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       三、定位层（核心枢纽）                               │
+│                                                                          │
+│  navsat_transform_node       ekf_node (robot_localization)              │
+│  ┌──────────────────┐       ┌──────────────────────────┐               │
+│  │ 输入: /gps/fix   │       │ 输入:                     │               │
+│  │       /odometry/ │       │  · /odom/relay  (vx,vy,  │               │
+│  │       filtered   │       │                vyaw)     │               │
+│  │ 输出:            │       │  · /imu/relay  (vyaw)    │               │
+│  │  /odometry/gps   │       │  · /odometry/gps (x,y,  │               │
+│  │  (x,y,yaw)       │       │                   yaw)   │               │
+│  │  utm→map TF      │       │ 输出:                     │               │
+│  └──────────────────┘       │  · TF: map→odom          │               │
+│                              │  · /odometry/filtered    │               │
+│                              └────────────┬─────────────┘               │
+└───────────────────────────────────────────┼─────────────────────────────┘
+                                            │
+                                            ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      四、代价地图层（环境感知）                             │
+│                                                                          │
+│  SpatioTemporalVoxelLayer (STVL)                                        │
+│  ┌──────────────────────────────────────────────┐                      │
+│  │ 订阅: /livox/lidar (PointCloud2, 10Hz)       │                      │
+│  │ 输出: 3D 体素网格 → 压缩为 2D costmap        │                      │
+│  │                                               │                      │
+│  │  global_costmap (map 框架, 20×20m)            │                      │
+│  │  local_costmap  (odom 框架, 3×3m)            │                      │
+│  └──────────────────────────────────────────────┘                      │
+└─────────────────────────────────────────────────────────────────────────┘
+                                            │
+                                            ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      五、导航决策层（Nav2 导航栈）                         │
+│                                                                          │
+│  bt_navigator (行为树) — 编排一切                                        │
+│  ┌────────────────────────────────────────────────────┐                 │
+│  │ 收到导航目标 (action: /navigate_to_pose)           │                 │
+│  │   ↓                                                │                 │
+│  │ planner_server (Navfn / Dijkstra)                  │                 │
+│  │  → 在 global_costmap 上计算全局路径                 │                 │
+│  │  → 发布 /plan (nav_msgs/Path)                      │                 │
+│  │   ↓                                                │                 │
+│  │ controller_server (DWB Local Planner)              │                 │
+│  │  → 跟踪全局路径, 避让 local_costmap 的动态障碍      │                 │
+│  │  → 发布 /cmd_vel (geometry_msgs/Twist)             │                 │
+│  │   ↓                                                │                 │
+│  │ velocity_smoother → 平滑加速度                     │                 │
+│  │  → 发布 /cmd_vel_smoothed (最终速度指令)             │                 │
+│  └────────────────────────────────────────────────────┘                 │
+│                                                                          │
+│  恢复行为 (behavior_server): 卡住时 spin / backup / wait                │
+└─────────────────────────────────────────────────────────────────────────┘
+                                            │
+                                            ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│                      六、控制执行层                                       │
+│                                                                          │
+│  driver_node (myslam_car_driver)                                        │
+│  订阅 /cmd_vel 或 /cmd_vel_smoothed                                     │
+│     → 通过串口 /dev/stm32 发送电机控制指令                              │
+│     → 四个轮子转动, 车开始走! 🚗                                       │
+└─────────────────────────────────────────────────────────────────────────┘</div>
+
+<h2>三、逐层解析</h2>
+
+<h3>第一层：传感器层 — "机器人的眼睛和耳朵"</h3>
+
+<p>系统有 <strong>3 个传感器</strong>，各自以自己的频率发布数据：</p>
+
+<table>
+  <tr>
+    <th>传感器</th>
+    <th>节点名</th>
+    <th>发布话题</th>
+    <th>消息类型</th>
+    <th>频率</th>
+    <th>关键问题</th>
+  </tr>
+  <tr>
+    <td>LiDAR<br>Livox Mid-360</td>
+    <td><code>livox_ros_driver2</code></td>
+    <td><code>/livox/lidar</code></td>
+    <td><code>sensor_msgs/PointCloud2</code></td>
+    <td>10 Hz</td>
+    <td>包含约 20,000 个 3D 点</td>
+  </tr>
+  <tr>
+    <td>RTK-GPS<br>UM982 双天线</td>
+    <td><code>um982_ros2_driver</code></td>
+    <td><code>/gps/fix</code></td>
+    <td><code>sensor_msgs/NavSatFix</code></td>
+    <td>5-20 Hz</td>
+    <td>包含经纬度+航向+质量标记</td>
+  </tr>
+  <tr>
+    <td>底盘<br>Yahboomcar</td>
+    <td><code>driver_node</code></td>
+    <td><code>/odom</code><br><code>/imu/data_raw</code></td>
+    <td><code>nav_msgs/Odometry</code><br><code>sensor_msgs/Imu</code></td>
+    <td>10 Hz</td>
+    <td><strong>协方差全为零 ❗</strong></td>
+  </tr>
+</table>
+
+<div class="callout callout-warn">
+  <strong>⚠️ 注意</strong>
+  <p>底盘发布的 <code>/odom</code> 和 <code>/imu/data_raw</code> 消息中，协方差矩阵字段全部为 0。这在 ROS2 中被解读为"这个传感器绝对精确"——但实际上它非常不精确。这是 EKF 融合失败的直接原因之一。</p>
+</div>
+
+<h3>第二层：协方差注入层 — "给传感器加上合理的误差范围"</h3>
+
+<table>
+  <tr><th>节点</th><td><code>covariance_relay</code></td></tr>
+  <tr><th>源代码</th><td><code>scripts/covariance_relay.py</code></td></tr>
+  <tr><th>订阅</th><td><code>/odom</code> → 注入协方差 → 重发为 <code>/odom/relay</code><br><code>/imu/data_raw</code> → 注入协方差 → 重发为 <code>/imu/relay</code></td></tr>
+  <tr><th>作用</th><td>只是对传感器数据做"加协方差"的转发，不改变数据内容</td></tr>
+</table>
+
+<p>注入的协方差值（经验值，根据低速场景估算）：</p>
+<table>
+  <tr><th>传感器</th><th>物理量</th><th>协方差</th><th>对应 1σ 不确定度</th></tr>
+  <tr><td>里程计速度 X</td><td>vx</td><td>0.0025</td><td>±0.05 m/s</td></tr>
+  <tr><td>里程计速度 Y</td><td>vy</td><td>0.0004</td><td>±0.02 m/s</td></tr>
+  <tr><td>里程计角速度</td><td>vyaw</td><td>0.0025</td><td>±0.05 rad/s</td></tr>
+  <tr><td>IMU 角速度</td><td>gyro</td><td>0.0001</td><td>±0.01 rad/s</td></tr>
+</table>
+
+<h3>第三层：定位层 — "我在哪里？"</h3>
+
+<p>这是整个系统的<strong>核心枢纽</strong>，由两个节点协作完成：</p>
+
+<h4>3.1 navsat_transform_node</h4>
+<table>
+  <tr><th>来源包</th><td><code>robot_localization</code></td></tr>
+  <tr><th>输入</th><td><code>/gps/fix</code>（经纬度）+ <code>/odometry/filtered</code>（EKF 反馈）</td></tr>
+  <tr><th>输出</th><td><code>/odometry/gps</code>（<strong>笛卡尔坐标 x, y + 航向 yaw</strong>）<br>TF: <code>utm → map</code></td></tr>
+  <tr><th>作用</th><td>把 GPS 的经纬度坐标转换成机器人能用的 x/y 米制坐标</td></tr>
+</table>
+
+<div class="callout callout-info">
+  <strong>💡 GPS 航向从哪来？</strong>
+  <p>本项目使用 UM982 双天线 GPS。两个天线相差 16cm（左右布局），通过载波相位差可以计算出车头的绝对朝向（相对于真北），精度约 ±1°。</p>
+  <p><code>navsat.yaml</code> 中的 <code>yaw_offset: 1.5708</code>（π/2）就是用来校正"天线基线垂直于车头"这个事实的。</p>
+</div>
+
+<h4>3.2 ekf_filter_node（重头戏）</h4>
+<table>
+  <tr><th>来源包</th><td><code>robot_localization</code></td></tr>
+  <tr><th>输入 <span class="tag tag-chassis">3路</span></th><td>
+    <strong>odom0:</strong> <code>/odom/relay</code> → 只融合 vx, vy, vyaw（速度）<br>
+    <strong>imu0:</strong> <code>/imu/relay</code> → 只融合 vyaw（角速度 Z）<br>
+    <strong>odom1:</strong> <code>/odometry/gps</code> → 融合 x, y, yaw（绝对位置+航向）
+  </td></tr>
+  <tr><th>输出</th><td>
+    ✅ TF: <code>map → odom</code>（最重要的输出！）<br>
+    ✅ <code>/odometry/filtered</code>（融合后的里程计消息）
+  </td></tr>
+  <tr><th>频率</th><td>5 Hz（Xavier NX 只能跑到这么多）</td></tr>
+</table>
+
+<p><strong>EKF 在做什么？（用一句话说清）</strong></p>
+<p>扩展卡尔曼滤波器在做一件很简单的事：<strong>有三个传感器告诉你机器人现在的位置和速度，每个都不完美，EKF 根据各自的协方差（置信度）加权平均出一个最优估计</strong>。</p>
+
+<p>更具体地说：</p>
+<ul>
+  <li><strong>预测步</strong>：用轮式里程计的速度和 IMU 的角速度，从上一帧的位置"推"出当前位置</li>
+  <li><strong>更新步</strong>：当新的 GPS 数据到达时，用 GPS 的绝对位置来"拉"一下，修正累积的漂移</li>
+  <li><strong>关键输出</strong>：发布 <code>map → odom</code> TF——这个变换告诉所有其他节点：以 map 为世界原点，机器人在 odom 坐标系中的位置是 EKF 修正过的</li>
+</ul>
+
+<h3>第四层：代价地图层 — "哪里能走？"</h3>
+
+<p>STVL（SpatioTemporalVoxelLayer）是本项目 <strong>hardware 分支专属</strong>的代价地图插件。它是理解"无地图导航"的关键。</p>
+
+<table>
+  <tr><th>组件</th><td><code>spatio_temporal_voxel_layer</code></td></tr>
+  <tr><th>输入</th><td><code>/livox/lidar</code>（PointCloud2, 10Hz）</td></tr>
+  <tr><th>输出</th><td>Nav2 标准的代价地图（2D 网格，每个格子标记"可通行/未知/障碍"）</td></tr>
+  <tr><th>全局地图</th><td>20m × 20m, map 坐标系, 体素衰减 60s</td></tr>
+  <tr><th>局部地图</th><td>3m × 3m, odom 坐标系, 体素衰减 15s</td></tr>
+</table>
+
+<p><strong>STVL 的特殊之处</strong>：</p>
+<ul>
+  <li><strong>3D 体素</strong>：它不把点云压成 2D，而是保持 3D 体素网格（5cm³/体素）。这意味着它能区分"地面反射"（Z=0）和"真正的障碍物"（Z>0）</li>
+  <li><strong>时间衰减</strong>：每个体素有一个"生存时间"。走过的人停留的体素会随时间逐渐消失——这意味着动态障碍物不会永久阻塞路径</li>
+  <li>最终 Nav2 不直接使用 3D 体素，而是使用 STVL 压缩后的 2D 代价地图</li>
+</ul>
+
+<h3>第五层：Nav2 导航栈 — "怎么走？"</h3>
+
+<p>Nav2 是整个系统中最复杂的部分。它由一组节点 + 一棵行为树组成。我们只说最重要的三个：</p>
+
+<table>
+  <tr><th>节点</th><th>功能</th><th>算法</th><th>输入 → 输出</th></tr>
+  <tr>
+    <td><code>planner_server</code></td>
+    <td>全局路径规划</td>
+    <td>Navfn（Dijkstra）</td>
+    <td>global_costmap → <code>/plan</code> (Path)</td>
+  </tr>
+  <tr>
+    <td><code>controller_server</code></td>
+    <td>局部轨迹跟踪</td>
+    <td>DWB (Dynamic Window Approach)</td>
+    <td>路径 + local_costmap → <code>/cmd_vel</code> (Twist)</td>
+  </tr>
+  <tr>
+    <td><code>behavior_server</code></td>
+    <td>异常恢复</td>
+    <td>spin / backup / wait</td>
+    <td>卡住时自动执行</td>
+  </tr>
+</table>
+
+<p><strong>Nav2 的工作流程（简化版）：</strong></p>
+<ol>
+  <li>用户发送导航目标（通过 action: <code>/navigate_to_pose</code>）</li>
+  <li><strong>planner_server</strong> 在 global_costmap 上用 Dijkstra 算法找出一条从当前位置到目标的安全路径</li>
+  <li><strong>controller_server</strong>（DWB）沿着这条路径走——同时在 local_costmap 上实时避让新出现的障碍物</li>
+  <li>DWB 每 100ms 生成一个速度指令（<code>/cmd_vel</code>），告诉底盘"以 0.2m/s 向前，转 0.1rad/s 右转"</li>
+  <li><strong>velocity_smoother</strong> 对速度指令做平滑处理，防止急停急启</li>
+  <li>底盘收到 <code>/cmd_vel_smoothed</code>，通过串口驱动电机</li>
+</ol>
+
+<div class="callout callout-tip">
+  <strong>🧠 理解 DWB 评分器</strong>
+  <p>DWB 不是简单"沿着路径走"。它每 100ms 会采样数百条可能的轨迹（不同速度组合），然后用 7 个评分器给每条轨迹打分：</p>
+  <ul>
+    <li><strong>BaseObstacle</strong>：这条轨迹会不会撞上障碍物？</li>
+    <li><strong>PathAlign</strong>：这条轨迹跟全局路径对齐吗？</li>
+    <li><strong>GoalAlign</strong>：这条轨迹指向目标点吗？</li>
+    <li><strong>PathDist / GoalDist</strong>：离路径/目标越近越好</li>
+    <li><strong>Oscillation</strong>：在来回振荡吗？（惩罚）</li>
+  </ul>
+  <p>当 <strong>所有轨迹都被 BaseObstacle 拒绝</strong>（"No valid trajectories out of 419!"），就会触发 recovery 行为——这就是当前问题中的情况！</p>
+</div>
+
+<h3>第六层：控制执行层 — "车动了"</h3>
+
+<table>
+  <tr><th>节点</th><td><code>driver_node</code>（在 <code>myslam_car</code> workspace 中）</td></tr>
+  <tr><th>输入</th><td><code>/cmd_vel</code> 或 <code>/cmd_vel_smoothed</code></td></tr>
+  <tr><th>输出</th><td>串口指令 → STM32 电机控制器 → 四个轮子转动</td></tr>
+  <tr><th>反馈</th><td>同时发布 <code>/odom</code>（"我刚走了多远"）和 <code>/imu/data_raw</code>（"我的姿态变化"）</td></tr>
+</table>
+
+<p>这样就形成了一个<strong>控制闭环</strong>：</p>
+
+<div class="flow">发送导航目标
+    ↓
+planner_server 规划路径
+    ↓
+DWB 生成速度指令 → 底盘执行 → 编码器测量实际运动
+    ↓                              ↓
+ 局部代价地图实时更新          /odom 发布（实际走了多远）
+    ↓                              ↓
+ DWB 重新规划局部轨迹 ─── EKF 融合 ──→ 更新 map→odom TF
+    ↓
+   (循环，直到到达目标)</div>
+
+<h2>四、完整的节点-话题关系表</h2>
+
+<p>这是项目中最关键的 "谁发了什么给谁" 全景表：</p>
+
+<table>
+  <tr><th>节点名</th><th>所在的包</th><th>订阅的话题</th><th>发布的话题</th><th>关键作用</th></tr>
+  <tr>
+    <td><code>driver_node</code></td>
+    <td>myslam_car</td>
+    <td><code>/cmd_vel</code></td>
+    <td><code>/odom</code>, <code>/imu/data_raw</code>, TF: odom→base_footprint</td>
+    <td>底盘驱动，电机控制 + 里程计 + IMU</td>
+  </tr>
+  <tr>
+    <td><code>livox_ros_driver2</code></td>
+    <td>livox_ros_driver2</td>
+    <td>（以太网）</td>
+    <td><code>/livox/lidar</code> (PointCloud2)</td>
+    <td>LiDAR 数据采集</td>
+  </tr>
+  <tr>
+    <td><code>um982_ros2_driver</code></td>
+    <td>um982_ros2_driver</td>
+    <td>（USB 串口）</td>
+    <td><code>/gps/fix</code> (NavSatFix)</td>
+    <td>RTK-GPS 数据</td>
+  </tr>
+  <tr>
+    <td><code>covariance_relay</code></td>
+    <td>carplanning_code</td>
+    <td><code>/odom</code>, <code>/imu/data_raw</code></td>
+    <td><code>/odom/relay</code>, <code>/imu/relay</code></td>
+    <td>注入协方差</td>
+  </tr>
+  <tr>
+    <td><code>navsat_transform</code></td>
+    <td>robot_localization</td>
+    <td><code>/gps/fix</code>, <code>/odometry/filtered</code></td>
+    <td><code>/odometry/gps</code>, TF: utm→map</td>
+    <td>GPS 经纬度→笛卡尔坐标</td>
+  </tr>
+  <tr>
+    <td><code>ekf_filter_node</code></td>
+    <td>robot_localization</td>
+    <td><code>/odom/relay</code>, <code>/imu/relay</code>, <code>/odometry/gps</code></td>
+    <td>TF: map→odom, <code>/odometry/filtered</code></td>
+    <td><strong>传感器融合（核心）</strong></td>
+  </tr>
+  <tr>
+    <td><code>planner_server</code></td>
+    <td>nav2_planner</td>
+    <td>TF, global_costmap</td>
+    <td><code>/plan</code> (Path)</td>
+    <td>全局路径规划</td>
+  </tr>
+  <tr>
+    <td><code>controller_server</code></td>
+    <td>nav2_controller</td>
+    <td>TF, <code>/plan</code>, local_costmap</td>
+    <td><code>/cmd_vel</code> (Twist)</td>
+    <td>局部轨迹跟踪 + 避障</td>
+  </tr>
+  <tr>
+    <td><code>velocity_smoother</code></td>
+    <td>nav2_velocity_smoother</td>
+    <td><code>/cmd_vel</code></td>
+    <td><code>/cmd_vel_smoothed</code></td>
+    <td>平滑速度指令</td>
+  </tr>
+  <tr>
+    <td><code>bt_navigator</code></td>
+    <td>nav2_bt_navigator</td>
+    <td>action goal</td>
+    <td>behavior tree 控制</td>
+    <td>编排整个导航流程</td>
+  </tr>
+  <tr>
+    <td><code>behavior_server</code></td>
+    <td>nav2_behaviors</td>
+    <td>BT 指令</td>
+    <td><code>/cmd_vel</code> (recovery)</td>
+    <td>卡住时 spin/backup/wait</td>
+  </tr>
+</table>
+
+<h2>五、动手验证：用命令追踪数据流</h2>
+
+<p>现在你有条件在机器人上运行了。试试这些命令来亲眼看到数据流动：</p>
+
+<div class="callout callout-tip">
+  <strong>🛠 实战练习</strong>
+  <p>在机器人上执行以下命令（如果没条件上真车，先理解以下命令在做什么）：</p>
+</div>
+
+<pre><code># 1. 查看所有活跃的话题
+ros2 topic list
+
+# 2. 看 LiDAR 点云频率
+ros2 topic hz /livox/lidar
+
+# 3. 看 EKF 的 3 个输入是否都到了
+ros2 topic hz /odom/relay /imu/relay /odometry/gps
+
+# 4. 看 EKF 的输出
+ros2 topic hz /odometry/filtered
+
+# 5. 检查 TF 树（生成 frames.pdf 看坐标变换链）
+ros2 run tf2_tools view_frames
+
+# 6. 看最终速度指令
+ros2 topic echo /cmd_vel</code></pre>
+
+<p><strong>自测题</strong>：运行 <code>ros2 topic hz /odom/relay</code> 显示 <strong>0 Hz</strong>，问题可能出在哪里？（答案见文末）</p>
+
+<h2>六、本课小结</h2>
+
+<ul>
+  <li>整个系统有 <strong>10 个核心节点</strong>，组成 <strong>6 层架构</strong></li>
+  <li>数据从传感器出发，经过协方差注入 → EKF 融合 → STVL 代价地图 → Nav2 规划 → 底盘执行</li>
+  <li>EKF 是整个系统的<strong>定位枢纽</strong>——它的 <code>map→odom</code> TF 是所有导航决策的基础</li>
+  <li>STVL 是实现"无地图导航"的关键——它将 3D 点云实时转换为 2D 代价地图</li>
+  <li>DWB 控制器每 100ms 重新决策一次速度指令——当所有轨迹都被障碍物评分器拒绝时，进入 recovery 循环</li>
+</ul>
+
+<h2>七、下节课预告</h2>
+
+<p>下一节课我们将深入第 3 层的定位层，详细拆解 EKF 的 15 维状态向量、每个传感器配置的含义、以及为什么 <code>history_length: 2</code>（整数）会导致 EKF 崩溃。</p>
+
+<blockquote>
+  <strong>自测题答案</strong>：如果 <code>/odom/relay</code> 频率为 0 Hz，最常见的原因是 <code>covariance_relay.py</code> 没有启动。检查 launch 文件的 t=3s 启动时序是否正确。<br>
+  另一个可能：底盘驱动本身挂了，<code>/odom</code> 就是 0Hz，relay 自然也没有输出。
+</blockquote>
+
+<p style="color: var(--muted); text-align: center; margin-top: 2rem;">
+  <a href="lessons/0001-data-flow-overview.html">第 1 课</a> ·
+  <a href="reference/architecture-reference.html">架构参考</a>
+</p>
+
+</body>
+</html>

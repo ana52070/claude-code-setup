@@ -1,0 +1,9 @@
+{
+  "name": "mimo",
+  "description": "小米 MiMo 多模态 API (MiMo-V2.5)，支持图像/视频理解、语音合成(TTS)、语音转写(ASR)、音色克隆与设计",
+  "command": "YOUR_MIMO_MCP_PATH\\.venv\\Scripts\\mimo-mcp.exe",
+  "args": [],
+  "env": {
+    "MIMO_API_KEY": "YOUR_MIMO_API_KEY"
+  }
+}

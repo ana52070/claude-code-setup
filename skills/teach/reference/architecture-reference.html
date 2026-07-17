@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>架构参考 — 校园智巡项目</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <base href="../">
+</head>
+<body>
+
+<h1>🏗 校园智巡系统 — 架构参考</h1>
+<p>适用版本：v1（当前 hardware 分支）</p>
+
+<h2>一、6 层架构速览</h2>
+
+<table>
+  <tr><th>层</th><th>节点</th><th>输入话题</th><th>输出话题</th><th>频率</th></tr>
+  <tr>
+    <td><strong>传感器</strong></td>
+    <td><code>livox_ros_driver2</code><br><code>um982_ros2_driver</code><br><code>driver_node</code></td>
+    <td>（硬件）</td>
+    <td><code>/livox/lidar</code><br><code>/gps/fix</code><br><code>/odom</code> + <code>/imu/data_raw</code></td>
+    <td>10Hz<br>5-20Hz<br>10Hz</td>
+  </tr>
+  <tr>
+    <td><strong>协方差注入</strong></td>
+    <td><code>covariance_relay</code></td>
+    <td><code>/odom</code>, <code>/imu/data_raw</code></td>
+    <td><code>/odom/relay</code>, <code>/imu/relay</code></td>
+    <td>10Hz</td>
+  </tr>
+  <tr>
+    <td><strong>定位</strong></td>
+    <td><code>navsat_transform</code><br><code>ekf_filter_node</code></td>
+    <td><code>/gps/fix</code><br><code>/odom/relay</code>, <code>/imu/relay</code>, <code>/odometry/gps</code></td>
+    <td><code>/odometry/gps</code>, TF: utm→map<br>TF: map→odom, <code>/odometry/filtered</code></td>
+    <td>5Hz<br>5Hz</td>
+  </tr>
+  <tr>
+    <td><strong>代价地图</strong></td>
+    <td><code>STVL 插件</code></td>
+    <td><code>/livox/lidar</code></td>
+    <td>global_costmap (20m×20m)<br>local_costmap (3m×3m)</td>
+    <td>2Hz (local)</td>
+  </tr>
+  <tr>
+    <td><strong>导航决策</strong></td>
+    <td><code>planner_server</code><br><code>controller_server</code><br><code>behavior_server</code><br><code>velocity_smoother</code></td>
+    <td>costmaps + TF</td>
+    <td><code>/plan</code><br><code>/cmd_vel</code><br><code>/cmd_vel_smoothed</code></td>
+    <td>5Hz<br>10Hz<br>10Hz</td>
+  </tr>
+  <tr>
+    <td><strong>执行</strong></td>
+    <td><code>driver_node</code></td>
+    <td><code>/cmd_vel</code></td>
+    <td>串口 → 电机</td>
+    <td>10Hz</td>
+  </tr>
+</table>
+
+<h2>二、TF 坐标变换树</h2>
+
+<div class="flow">map ──(EKF)──→ odom ──(底盘驱动)──→ base_footprint ──→ base_link
+                                                          │
+                                         ┌────────────────┼────────────────┐
+                                         │                │                │
+                                   livox_frame        gps             wheel_*
+                                  (静态:0.14,0,0.12)  (静态:-0.14,0,0.12)
+</div>
+
+<ul>
+  <li><strong>map → odom</strong>：EKF 发布。融合 GPS 后的修正变换，是导航的全局参考系</li>
+  <li><strong>odom → base_footprint</strong>：底盘驱动发布。纯里程计积分，连续但会漂移</li>
+  <li><strong>base_link → livox_frame / gps</strong>：静态变换，由 <code>static_transform_publisher</code> 发布</li>
+</ul>
+
+<h2>三、关键配置文件索引</h2>
+
+<table>
+  <tr><th>文件</th><th>内容</th><th>关键参数</th></tr>
+  <tr>
+    <td><code>config/ekf.yaml</code></td>
+    <td>EKF 传感器融合参数</td>
+    <td><code>frequency: 5.0</code>, <code>history_length: 2.0</code>（必须是 float!）</td>
+  </tr>
+  <tr>
+    <td><code>config/navsat.yaml</code></td>
+    <td>GPS 坐标转换参数</td>
+    <td><code>use_odometry_yaw: false</code>, <code>yaw_offset: 1.5708</code></td>
+  </tr>
+  <tr>
+    <td><code>config/nav2_params.yaml</code></td>
+    <td>Nav2 全栈参数</td>
+    <td><code>transform_tolerance: 0.5</code>, <code>bt_loop_duration: 100</code></td>
+  </tr>
+  <tr>
+    <td><code>launch/bringup.launch.py</code></td>
+    <td>主启动文件</td>
+    <td>梯次启动时序（0s/2s/3s/5s/8s/10s）</td>
+  </tr>
+  <tr>
+    <td><code>scripts/covariance_relay.py</code></td>
+    <td>协方差注入</td>
+    <td>odom vx=0.0025, vy=0.0004, vyaw=0.0025; IMU gyro=0.0001</td>
+  </tr>
+</table>
+
+<h2>四、硬件规格</h2>
+
+<table>
+  <tr><th>组件</th><th>型号</th><th>接口</th><th>安装位置 (base_link)</th></tr>
+  <tr><td>主控</td><td>Jetson Xavier NX</td><td>-</td><td>-</td></tr>
+  <tr><td>LiDAR</td><td>Livox Mid-360</td><td>以太网 192.168.1.140</td><td>X=+0.14, Y=0, Z=+0.12</td></tr>
+  <tr><td>GPS</td><td>UM982 双天线</td><td>/dev/ttyUSB0 115200bps</td><td>X=-0.14, Y=0, Z=+0.12（参考点）</td></tr>
+  <tr><td>底盘</td><td>Yahboomcar 四轮差速</td><td>/dev/stm32</td><td>-</td></tr>
+</table>
+
+<h2>五、常见诊断命令</h2>
+
+<pre><code># 频率检查
+ros2 topic hz /odom /imu/data_raw /livox/lidar /gps/fix /cmd_vel
+
+# TF 检查
+ros2 run tf2_tools view_frames
+
+# EKF 诊断探针（推荐）
+python3 scripts/ekf_probe.py --rate 2.0
+
+# 看 GPS 质量
+ros2 topic echo /gps/fix --field position_covariance --once
+
+# 看 EKF 融合后的位姿
+ros2 topic echo /odometry/filtered --field pose.pose --once</code></pre>
+
+<h2>六、硬件 vs 仿真差异</h2>
+
+<table>
+  <tr><th>维度</th><th>hardware（真车）</th><th>simulation（仿真）</th></tr>
+  <tr><td>代价地图核心</td><td>STVL 3D 体素层</td><td>VoxelLayer + ObstacleLayer</td></tr>
+  <tr><td>LiDAR 输入</td><td><code>/livox/lidar</code> (PointCloud2)</td><td><code>/scan</code> (LaserScan)</td></tr>
+  <tr><td>预建静态地图</td><td>不加载（无图导航）</td><td>可选 StaticLayer</td></tr>
+  <tr><td>时钟</td><td>系统时间</td><td><code>/clock</code> 仿真时间</td></tr>
+  <tr><td>包名</td><td><code>carplanning_code</code></td><td><code>campus_nav</code></td></tr>
+</table>
+
+<h2>七、v2 升级要点</h2>
+
+<table>
+  <tr><th>变化</th><th>v1</th><th>v2</th></tr>
+  <tr><td>主控</td><td>Jetson Xavier NX (ARM)</td><td>Intel N100 (x86)</td></tr>
+  <tr><td>运动估计</td><td>轮式里程计</td><td>FAST-LIO2 LiDAR-惯性里程计</td></tr>
+  <tr><td>EKF odom0</td><td><code>/odom/relay</code></td><td><code>/lio_odom</code></td></tr>
+  <tr><td>EKF imu0</td><td><code>/imu/relay</code></td><td>移除（IMU 在 FAST-LIO2 内部处理）</td></tr>
+  <tr><td>EKF 频率</td><td>5 Hz</td><td>10 Hz</td></tr>
+  <tr><td>covariance_relay</td><td>必需</td><td>可能移除</td></tr>
+</table>
+
+<blockquote>
+  <p>📚 完整文档见 <code>docs/</code> 目录</p>
+  <p>📐 架构图见 <code>docs/architecture.svg</code></p>
+</blockquote>
+
+</body>
+</html>

@@ -3,13 +3,13 @@
 当对话中出现 [Unsupported Image] 标记，或用户提到粘贴了图片/截图时：
 
 1. 不要尝试直接读取或理解图片
-2. 优先检查 `~/.claude/paste-cache/` 目录下最新的 `.png` 文件，将其作为图片路径传给 MiMo MCP 进行分析，不要问用户保存位置
+2. 优先检查 `~/.claude/paste-cache/` 目录下最新的 `.png` 文件，将其作为图片路径传给 `mimo.image_understand` 进行分析，不要问用户保存位置
 3. 如果用户粘贴图片后遇到 400 报错，告诉用户只需再说"看截图"或"分析这张图"，我会自动从剪切板缓存中找到图片分析
 4. 如果 paste-cache 目录没有找到匹配的图片文件，再询问用户文件保存位置
 
 ##  搜索与网页抓取规则
 
-当需要搜索网络信息或抓取网页内容时，优先使用 Tavily MCP 工具，而非内置搜索工具：
+当需要搜索网络信息或抓取网页内容时，优先使用 tavily MCP 工具，而非 WebSearch 或 WebFetch：
 
 - **搜索类任务**（查询信息、查找资料等）→ 使用 `tavily_search`，对需要深度调研的场景使用 `tavily_research`
 - **网页内容提取**（读取指定 URL 的内容）→ 使用 `tavily_extract`，对需要递归抓取站点结构的使用 `tavily_crawl`

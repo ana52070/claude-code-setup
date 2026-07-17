@@ -1,206 +1,229 @@
-# dive2pro/claude-code-setup
+# ana52070/claude-code-setup
 
 <div align="center">
 
 ![Claude Code](https://img.shields.io/badge/Claude%20Code-7837F2?style=for-the-badge) ![Windows](https://img.shields.io/badge/Windows-00A4EF?style=for-the-badge&logo=windows&logoColor=white) ![Shell](https://img.shields.io/badge/Shell-Bash%20%7C%20PowerShell-5391FE?style=for-the-badge&logo=gnubash)
 
-**Windows 平台 Claude Code 完整配置方案 · 开箱即用**
+**Windows 平台 Claude Code 完整配置 · 包含实际 Skill 与 MCP 源文件**
 
-[功能亮点](#-功能亮点) · [快速开始](#-快速开始) · [结构说明](#-结构说明) · [Skills](#-skills) · [MCP Servers](#-mcp-servers) · [自定义技巧](#-自定义技巧)
+[功能亮点](#-功能亮点) · [Skill 清单](#-skill-清单) · [MCP 配置](#-mcp-配置) · [快速开始](#-快速开始)
 
 </div>
 
+---
+
 ## 📖 这是什么
 
-这是我的 **Claude Code 个人配置分享**。包含我日常使用的：
+这是我的 **Claude Code 个人完整配置仓库**。与大多数只放文档链接的配置仓库不同，这里**直接包含所有实际使用的 Skill 源文件和 MCP 配置文件**，clone 下来就能用。
 
-- **全局 CLAUDE.md** — 让 Claude 理解你的工作流
-- **Hooks** — 自动化图片粘贴、安全门禁等生命周期脚本
-- **Commands** — 可复用的斜杠命令（代码审查、提交、安全检查）
-- **Skills** — 精选 skill 清单与推荐安装方式
-- **MCP 配置** — 扩展 Claude 能力的工具链
-- **项目模板** — 快速初始化新项目的 CLAUDE.md 模板
+### 独特之处
 
-> 💡 **为什么用这套配置？** 我是 **Windows 开发者**，GitHub 上大多数 Claude Code 配置都是 macOS/Linux 专属。这个仓库为 Windows 环境做了特别优化，同时也兼容跨平台使用。
+| 特点 | 说明 |
+|------|------|
+| 🪟 **Windows 原生** | 专门为 Windows 环境优化，包含 PowerShell hooks |
+| 🖼️ **截图自动分析** | Win+Shift+S 截图 → 自动保存 → MiMo AI 分析，全自动化 |
+| 🛠️ **自创 Skills** | `ssh-remote-dev`、`old-code` 为本人编写 |
+| 🔧 **魔改 MCP** | `mimo-mcp` 深度定制，包含自定义 executor |
+| 📦 **开箱即用** | 所有源文件在此，无需到处下载 |
 
 ---
 
-## ✨ 功能亮点
+## ✨ Skill 清单
 
-| 特性 | 说明 |
-|------|------|
-| 🖼️ **截图即用** | 快捷键截图后自动粘贴到剪贴板 → 自动保存 → Claude 直接分析 |
-| 🔍 **智能搜索** | Tavily MCP 驱动，搜索结果优先走外部搜索引擎而非模型内置知识 |
-| 📦 **多媒体理解** | MiMo MCP 实现图片/视频直接分析，无需额外操作 |
-| 🛡️ **安全门禁** | hooks 自动化：防止泄露敏感文件、提交前自动检查 |
-| 📋 **文档办公** | pptx / xlsx / docx skill 三件套，直接通过对话生成和编辑 Office 文档 |
-| 🎨 **设计即代码** | drawio / web-design-engineer 一键输出图表和前端界面 |
-| 🚀 **远程开发** | ssh-remote-dev + old-code 模式，轻松驾驭远程和底层开发 |
+仓库 [`skills/`](skills/) 目录包含所有实际 Skill 源文件。
+
+### 📄 办公文档三件套
+
+| Skill | 说明 | 文件数 |
+|-------|------|--------|
+| [**pptx**](skills/pptx/) | PowerPoint 演示文稿创建/编辑，包含 python-pptx 脚本 | 59 |
+| [**xlsx**](skills/xlsx/) | Excel 电子表格创建/编辑，包含 Office 底层操作 | 54 |
+| [**docx**](skills/docx/) | Word 文档创建/编辑，支持审阅模式 | 61 |
+
+### 🛠️ 自创 Skills
+
+| Skill | 说明 | 文件 |
+|-------|------|------|
+| [**ssh-remote-dev**](skills/ssh-remote-dev/) | SSH 远程开发——无需在远端安装 agent，纯 SSH/rsync/scp 操作 | [SKILL.md](skills/ssh-remote-dev/SKILL.md) |
+| [**old-code**](skills/old-code/) | 古法编程——问题建模、复杂度分析、执行流模拟 | [SKILL.md](skills/old-code/SKILL.md) |
+
+### 🎨 设计与前端
+
+| Skill | 说明 |
+|-------|------|
+| [**drawio**](skills/drawio/) | 流程图/架构图/ER 图创建，支持 Mermaid 和 XML |
+| [**web-design-engineer**](skills/web-design-engineer/) | 前端 UI 原型设计，含 30+ 风格配方 |
+| [**frontend-design**](skills/frontend-design/) | 前端设计指导 |
+
+### 🔌 特殊的 mimo Skill（魔改）
+
+这是我将 [MiMo MCP](https://github.com/nicerloop/mimo-mcp) 封装为 Skill 的版本：
+
+```
+skills/mimo/
+├── SKILL.md          # Skill 定义，11 个工具接口
+├── executor.py       # Python MCP 客户端，动态调用 MCP 工具
+├── mcp-config.json   # MCP 服务配置（API Key 已脱敏）
+└── package.json      # 依赖声明
+```
+
+核心机制：不预加载 MCP 工具的完整 schema 到上下文，而是通过 `executor.py` 动态调用，节省约 9% 的 token 开销。
+
+### 其他 Skills
+
+| Skill | 说明 | 来源 |
+|-------|------|------|
+| [computer-use](skills/computer-use/) | Claude 电脑操控 | Anthropic |
+| [dogfood](skills/dogfood/) | 应用 QA 测试 | Anthropic |
+| [skill-creator](skills/skill-creator/) | 创建/编辑/优化 Skill | Anthropic |
+| [teach](skills/teach/) | 教学辅助 | Anthropic |
+| [web-video-presentation](skills/web-video-presentation/) | Web 视频演示制作 | Anthropic |
+| [algorithmic-art](skills/algorithmic-art/) | 算法艺术生成 | Anthropic |
+| [yuanbao](skills/yuanbao/) | 腾讯元宝集成 | plugin |
+| [rd-report-sync](skills/rd-report-sync/) | RD 日报同步 | plugin |
+
+---
+
+## 🔌 MCP 配置
+
+仓库 [`mcp-configs/`](mcp-configs/) 包含实际使用的 MCP 配置。
+
+### 当前 MCP
+
+| MCP | 配置文件 | 说明 |
+|-----|---------|------|
+| **mimo-mcp** | [mcp-configs/mimo-mcp.json](mcp-configs/mimo-mcp.json) | MiMo 多模态 API 配置 |
+
+### 推荐的补充 MCP
+
+```bash
+# GitHub 集成 - 管理 Issue/PR
+claude mcp add github -- npx -y @modelcontextprotocol/server-github
+
+# 实时文档查询
+claude mcp add context7 -- npx -y @anthropic-ai/context7-mcp
+
+# 网页搜索（替代 Tavily）
+claude mcp add brave-search -- npx -y @anthropic-ai/brave-search-mcp
+
+# 浏览器测试
+claude mcp add playwright -- npx -y @anthropic-ai/playwright-mcp
+```
 
 ---
 
 ## 🚀 快速开始
 
-### 前置要求
+### 1. 克隆仓库
 
-- 已安装 [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview)
-- 已订阅 Claude Pro / Max 或使用 API
+```bash
+git clone https://github.com/ana52070/claude-code-setup.git ~/claude-code-setup
+```
 
-### 一键安装 (PowerShell - Windows)
+### 2. 安装配置
 
+**Windows (PowerShell):**
 ```powershell
-# 以管理员身份运行 PowerShell
-iex ((New-Object System.Net.WebClient).DownloadString('https://raw.githubusercontent.com/dive2pro/claude-code-setup/main/setup.ps1'))
+.\setup.ps1
 ```
 
-### 一键安装 (Bash - WSL / macOS / Linux)
-
+**macOS / Linux / WSL (Bash):**
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/dive2pro/claude-code-setup/main/setup.sh)"
+bash setup.sh
 ```
 
-### 手动安装
+### 3. 手动安装（推荐，不覆盖已有配置）
 
 ```bash
-# 克隆仓库
-git clone https://github.com/dive2pro/claude-code-setup.git ~/claude-code-setup
-
-# 复制全局配置
+# 安装 CLAUDE.md
 cp ~/claude-code-setup/CLAUDE.md ~/.claude/CLAUDE.md
 
-# 复制 hooks
-cp -r ~/claude-code-setup/.claude/hooks/* ~/.claude/hooks/
+# 安装 hooks
+cp -r ~/claude-code-setup/config/hooks/* ~/.claude/hooks/
 
-# 复制 commands
-cp -r ~/claude-code-setup/.claude/commands/* ~/.claude/commands/
+# 安装 commands
+cp -r ~/claude-code-setup/config/commands/* ~/.claude/commands/
 
-# 合并 settings.json（注意不要覆盖你的 token/密钥）
-# 手动合并 ~/claude-code-setup/.claude/settings.json 到 ~/.claude/settings.json
+# 复制 skill（用 ln -s 可以保持更新）
+# 按需选择要安装的 skill
+cp -r ~/claude-code-setup/skills/ssh-remote-dev ~/.claude/skills/
+cp -r ~/claude-code-setup/skills/old-code ~/.claude/skills/
+# ... 选择你需要的
+
+# settings.json 模板（注意填入 API Key！）
+cp ~/claude-code-setup/config/settings.json ~/.claude/settings.json
 ```
+
+### 4. 编辑 settings.json
+
+编辑 `~/.claude/settings.json`，填入你的 API Key：
+- `MIMO_API_KEY` — MiMo API 密钥
+- `TAVILY_API_KEY` — Tavily 搜索 API 密钥（如使用）
+- `GITHUB_TOKEN` — GitHub Personal Access Token（如使用）
 
 ---
 
-## 📂 结构说明
+## 📂 仓库结构
 
 ```
-~/.claude/                        # Claude Code 配置目录
-├── CLAUDE.md                     # ← 全局指令（本仓库的核心）
-├── settings.json                 # 全局设置：hooks、权限、环境变量
-├── hooks/
-│   ├── save-clipboard-image.ps1  # 剪贴板图片自动保存
-│   ├── block-secrets.sh          # 敏感文件访问拦截
-│   └── quality-gate.sh           # 提交前质量检查
-└── commands/
-    ├── review.md                 # /review    代码审查
-    ├── commit.md                 # /commit    智能提交
-    └── security-check.md         # /security  安全检查
+claude-code-setup/
+├── skills/                    # ← 实际 Skill 源文件
+│   ├── pptx/                  #   59 个文件
+│   ├── xlsx/                  #   54 个文件
+│   ├── docx/                  #   61 个文件
+│   ├── ssh-remote-dev/        #   自创（SSH 远程开发）
+│   ├── old-code/              #   自创（古法编程）
+│   ├── drawio/                #   图表绘制
+│   ├── web-design-engineer/   #   前端 UI 设计
+│   ├── mimo/                  #   魔改版 MiMo MCP 封装
+│   ├── frontend-design/       #   设计指导
+│   ├── computer-use/          #   电脑操控
+│   ├── dogfood/               #   QA 测试
+│   ├── skill-creator/         #   创建 Skill
+│   ├── teach/                 #   教学辅助
+│   ├── web-video-presentation/#   Web 视频演示
+│   ├── algorithmic-art/       #   算法艺术
+│   ├── yuanbao/               #   腾讯元宝
+│   └── rd-report-sync/        #   RD 日报
+│
+├── mcp-configs/               # MCP 服务配置文件
+│   └── mimo-mcp.json
+│
+├── config/                    # Claude Code 配置
+│   ├── settings.json          # settings.json 模板
+│   ├── hooks/
+│   │   └── save-clipboard-image.ps1
+│   └── commands/
+│       ├── review.md
+│       ├── commit.md
+│       └── security-check.md
+│
+├── docs/                      # 文档
+│   ├── SKILLS.md              # Skill 详细说明
+│   ├── MCPS.md                # MCP 配置指南
+│   └── TIPS.md                # 使用技巧
+│
+├── templates/                 # 项目 CLAUDE.md 模板
+│   ├── project-react.md
+│   ├── project-python.md
+│   └── project-minimal.md
+│
+├── CLAUDE.md                  # 全局 CLAUDE.md
+├── README.md                  # 本文件
+├── setup.sh                   # Bash 安装脚本
+├── setup.ps1                  # PowerShell 安装脚本
+└── .gitignore
 ```
-
-> ⚠️ **关于 settings.json**: 仓库提供的是**去敏模板**，需要你填入自己的 API token。`settings.json` 里的 `env` 字段和 MCP 配置中的密钥请自行替换。
-
----
-
-## 🧠 Skills
-
-我日常使用的 skill 清单，分为以下几类：
-
-### 📄 办公文档
-| Skill | 安装方式 | 用途 |
-|-------|---------|------|
-| **pptx** | `/plugin install pptx` | 创建/编辑 PowerPoint 演示文稿 |
-| **xlsx** | `/plugin install xlsx` | 创建/编辑 Excel 电子表格 |
-| **docx** | `/plugin install docx` | 创建/编辑 Word 文档 |
-
-### 🛠️ 开发工具
-| Skill | 安装方式 | 用途 |
-|-------|---------|------|
-| **ssh-remote-dev** | `/plugin install ssh-remote-dev` | 远程 SSH 开发——无需在远端安装任何 agent |
-| **old-code** | `/plugin install old-code` | 古法编程模式——问题建模、复杂度分析 |
-| **drawio** | `/plugin install drawio` | 绘制流程图、架构图、ER 图等 |
-
-### 🎨 前端设计
-| Skill | 安装方式 | 用途 |
-|-------|---------|------|
-| **web-design-engineer** | `/plugin install web-design-engineer` | 构建精美的前端 UI 原型和交互页面 |
-
-> 所有 skill 均来自 **Claude Code 官方插件市场**，通过 `/plugin install <name>` 即可安装。详见 [docs/SKILLS.md](docs/SKILLS.md)。
-
----
-
-## 🔌 MCP Servers
-
-| MCP | 类型 | 用途 | 安装命令 |
-|-----|------|------|---------|
-| **mimo-mcp** | 🎯 多媒体 | 图片/视频理解分析 | `npx @mimo/mimo-mcp` |
-| **tavily-mcp** | 🔍 搜索 | 网页搜索与内容提取 | `npx @tavily/tavily-mcp` |
-
-### 安装 MCP 服务器
-
-```bash
-claude mcp add mimo-mcp -- npx -y @mimo/mimo-mcp
-claude mcp add tavily -- npx -y @tavily/tavily-mcp
-```
-
-> 详细配置见 [docs/MCPS.md](docs/MCPS.md)，包含更多推荐 MCP 服务。
-
----
-
-## 📋 推荐补充的 MCP & Skill
-
-在调研了 GitHub 上大量高星仓库后，以下内容值得额外安装：
-
-### 强烈推荐 MCP
-
-```bash
-# GitHub 集成 - 管理 Issue/PR/Code Review
-claude mcp add github -- npx -y @modelcontextprotocol/server-github
-
-# 实时文档查询 - 获取最新的库文档
-claude mcp add context7 -- npx -y @anthropic-ai/context7-mcp
-
-# 浏览器测试 - 自动化 UI 验证
-claude mcp add playwright -- npx -y @anthropic-ai/playwright-mcp
-```
-
-### 社区高赞 Skill
-
-```bash
-# 约定式提交
-/plugin install commit-messages
-
-# 代码审查
-/plugin install code-review
-
-# 安全审计
-/plugin install security-audit
-```
-
----
-
-## 💡 自定义技巧
-
-详细技巧参见 [docs/TIPS.md](docs/TIPS.md)，内容包括：
-
-- **Windows 环境适配** — PowerShell vs CMD vs WSL 的选择策略
-- **代理/模型转发配置** — settings.json 的 env 字段妙用
-- **Hook 编写指南** — PreToolUse / PostToolUse / Stop 等生命周期
-- **多重 Claude 会话管理** — 同一台机器开多个 Claude 实例
-- **剪贴板图片工作流** — 从截图到分析的全自动化
-
----
-
-## 🤝 贡献
-
-欢迎提 Issue 和 PR！如果你有更好的配置建议或发现了 Bug，直接开 issue 即可。
 
 ---
 
 ## 📜 许可
 
-[MIT](LICENSE)
+[MIT](LICENSE) — 本人自创的 Skill（ssh-remote-dev、old-code）采用 MIT 许可；  
+官方 Skill 版权归原作者所有。
 
 ---
 
 <div align="center">
-<sub>Made with ❤️ by <a href="https://github.com/dive2pro">dive2pro</a> · Windows 10 · Claude Code · 2026</sub>
+<sub>由 <a href="https://github.com/ana52070">ana52070</a> 维护 · Windows 10 · Claude Code · 2026</sub>
 </div>

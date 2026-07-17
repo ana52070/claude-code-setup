@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>第 2 课：定位层深入拆解 — EKF 传感器融合与 TF 树</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <base href="../">
+</head>
+<body>
+
+<div class="lesson-header">
+  <h1>📍 第 2 课：定位层深入拆解</h1>
+  <div class="meta">EKF 传感器融合与 TF 树 · 适用版本：v1（当前）</div>
+</div>
+
+<blockquote>
+  <strong>🎯 本课目标</strong>
+  <p>学完本课后，你应该能回答：<br>
+  • EKF 到底在"融合"什么？它的 15 维状态向量分别代表什么？<br>
+  • navsat_transform 是怎么把 GPS 经纬度变成 x/y 坐标的？<br>
+  • TF 树中 map → odom → base_link 分别由谁发布、代表什么？<br>
+  • 当前"代价地图旋转"问题可能出在哪个环节？</p>
+</blockquote>
+
+<h2>一、回顾：定位层在整个系统中的位置</h2>
+
+<p>从第 1 课我们知道，定位层（Layer 3）是整个系统的<strong>核心枢纽</strong>。所有下游环节（代价地图、路径规划、轨迹跟踪）都依赖它输出的位姿。如果这一层出问题，整个导航系统都会跟着出问题。</p>
+
+<div class="flow">传感器层 ──→ 【定位层】 ──→ 代价地图层 ──→ Nav2 导航层 ──→ 执行层
+                  │
+                  └── 核心输出：TF map→odom（"机器人在地图上的位置"）
+                       + /odometry/filtered（"融合后的里程计消息"）</div>
+
+<p>定位层由 <strong>两个节点</strong> 协作完成，都来自 <code>robot_localization</code> 包：</p>
+
+<ul>
+  <li><strong>navsat_transform_node</strong> — GPS 坐标转换（经纬度 → 笛卡尔坐标）</li>
+  <li><strong>ekf_filter_node</strong> — 扩展卡尔曼滤波器（传感器融合的核心）</li>
+</ul>
+
+<h2>二、navsat_transform：把 GPS 经纬度变成 x/y 米制坐标</h2>
+
+<h3>2.1 为什么需要这个节点？</h3>
+
+<p>GPS 输出的是 <strong>经纬度</strong>（WGS84 坐标系），但机器人导航需要 <strong>笛卡尔坐标</strong>（x 米, y 米）。</p>
+
+<p>这就好比你告诉别人"东经 114°、北纬 22°"是一个位置，但没法用这个坐标直接规划路径——你需要知道"从当前位置往北走 5 米"这样的相对距离。</p>
+
+<h3>2.2 navsat_transform 的工作原理</h3>
+
+<div class="flow">                    navsat_transform_node
+                    ┌──────────────────────────┐
+/gps/fix ──────────→│ 1. GPS 经纬度            │
+(NavSatFix)         │    → UTM 投影            │
+                    │    （高斯-克吕格投影）     │
+                    │                          │
+/odometry/filtered ─→│ 2. 在 UTM 中建立 map 原点│
+(来自 EKF)          │    （第一次 GPS 数据到达   │
+                    │     时的位置 = map 原点）  │
+                    │                          │
+                    │ 3. 输出:                  │
+                    │    x = GPS_x - map_origin_x│
+                    │    y = GPS_y - map_origin_y│
+                    │    + GPS 双天线航向 (yaw) │
+                    └──────────┬───────────────┘
+                               │
+                    /odometry/gps (Odometry)
+                    [x, y, yaw] + 协方差
+</div>
+
+<div class="callout callout-info">
+  <strong>💡 UTM 投影是什么？</strong>
+  <p>UTM（Universal Transverse Mercator）是一种把地球球面上的经纬度投影到平面上的方法。它把地球分成 60 个带，每个带 6° 经度宽。中国大部分地区在 UTM 49N 到 51N 带。</p>
+  <p>对我们来说，只需要知道：navsat_transform <strong>自动处理了投影</strong>，我们不用操心 UTM 的细节。但需要知道 <code>map</code> 坐标系的原点就是<strong>第一次收到有效 GPS 数据时机器人的位置</strong>。</p>
+</div>
+
+<h3>2.3 navsat.yaml 关键参数解读</h3>
+
+<pre><code># config/navsat.yaml
+frequency: 5.0              # 输出频率，从 10Hz 降到 5Hz
+
+use_odometry_yaw: false     # ⭐ 关键参数！
+                            # false: 使用 GPS 双天线航向 (绝对航向)
+                            # true:  使用 EKF 的航向 (死推算，会漂移)
+
+yaw_offset: 1.5707963       # π/2
+                            # GPS 双天线左右布局，基线垂直于车头
+                            # 需要旋转 π/2 把 GPS 航向对齐到车头方向
+
+zero_altitude: true         # 只做 2D 定位，忽略高度
+
+broadcast_cartesian_transform: true  # 发布 utm→map TF
+</code></pre>
+
+<div class="callout callout-warn">
+  <strong>⚠️ use_odometry_yaw: false 是修复结果，不是初始值</strong>
+  <p>这个值一开始是 <code>true</code>（默认值），当时 /odometry/gps 的方向 = EKF 自己的 yaw。但 EKF 又把里程计/IMU 的 yaw 积分作为"当前朝向"——完全没有绝对参考。</p>
+  <p>这导致了 <strong>双向死锁</strong>：GPS 有航向不用，EKF 没有绝对航向参考，两个都靠里程计积分，越积越歪。</p>
+  <p>改为 <code>false</code> 后，/odometry/gps 的方向来自 GPS 双天线（绝对参考），EKF 终于知道"北在哪里"了。</p>
+</div>
+
+<h2>三、EKF：传感器融合的核心</h2>
+
+<h3>3.1 用一句话理解卡尔曼滤波器</h3>
+
+<p>想象你闭着眼睛走路：</p>
+
+<ul>
+  <li><strong>预测（里程计/IMU）</strong>："我迈了一步，应该往前走了 0.5 米" → <em>但实际可能只走了 0.3 米（打滑了）</em></li>
+  <li><strong>观测（GPS）</strong>："GPS 说我在地球的这个位置" → <em>但 GPS 有 ±1cm 噪声</em></li>
+  <li><strong>融合（EKF）</strong>：把两个都半信半疑地结合起来，得出"最可能的位置"</li>
+</ul>
+
+<p><strong>卡尔曼滤波器 = 预测 + 测量加权平均，权重取决于各自的置信度（协方差）</strong></p>
+
+<p>这就是 EKF 在每个时间步做的事情：</p>
+
+<div class="flow">每个 EKF 时间步（t=0.2s，5Hz 时）：
+
+Step 1 — 预测 (Predict)
+  用上一帧的位姿 + 里程计/IMU 的运动数据
+  → 推算出"机器人现在大概在哪"
+  → 这个估计的不确定度会增大（因为运动模型不完美）
+
+Step 2 — 更新 (Update) [只有当新传感器数据到达时才执行]
+  如果有新 GPS 数据：
+    → 用 GPS 的绝对位置"修正"预测的位置
+    → 不确定度减小
+  如果有新里程计数据：
+    → 用里程计速度信息修正运动估计
+  如果有新 IMU 数据：
+    → 用 IMU 角速度修正航向估计
+
+Step 3 — 发布
+  → TF: map→odom（最重要的输出！）
+  → /odometry/filtered（融合后的完整里程计消息）</div>
+
+<h3>3.2 EKF 的 15 维状态向量</h3>
+
+<p><code>robot_localization</code> 的 EKF 维护一个 <strong>15 维的状态向量</strong>。理解这个向量是理解传感器配置的关键：</p>
+
+<table>
+  <tr><th>索引</th><th>状态变量</th><th>含义</th><th>单位</th></tr>
+  <tr><td>0</td><td>X</td><td>全局 X 坐标位置</td><td>米</td></tr>
+  <tr><td>1</td><td>Y</td><td>全局 Y 坐标位置</td><td>米</td></tr>
+  <tr><td>2</td><td>Z</td><td>高度</td><td>米</td></tr>
+  <tr><td>3</td><td>Roll</td><td>横滚角</td><td>弧度</td></tr>
+  <tr><td>4</td><td>Pitch</td><td>俯仰角</td><td>弧度</td></tr>
+  <tr><td>5</td><td>Yaw</td><td><strong>偏航角（最重要！）</strong></td><td>弧度</td></tr>
+  <tr><td>6</td><td>Vx</td><td>X 方向速度</td><td>m/s</td></tr>
+  <tr><td>7</td><td>Vy</td><td>Y 方向速度</td><td>m/s</td></tr>
+  <tr><td>8</td><td>Vz</td><td>Z 方向速度</td><td>m/s</td></tr>
+  <tr><td>9</td><td>Vroll</td><td>横滚角速度</td><td>rad/s</td></tr>
+  <tr><td>10</td><td>Vpitch</td><td>俯仰角速度</td><td>rad/s</td></tr>
+  <tr><td>11</td><td><strong>Vyaw</strong></td><td><strong>偏航角速度</strong></td><td>rad/s</td></tr>
+  <tr><td>12</td><td>Ax</td><td>X 方向加速度</td><td>m/s²</td></tr>
+  <tr><td>13</td><td>Ay</td><td>Y 方向加速度</td><td>m/s²</td></tr>
+  <tr><td>14</td><td>Az</td><td>Z 方向加速度</td><td>m/s²</td></tr>
+</table>
+
+<div class="callout callout-info">
+  <strong>💡 为什么是 15 维不是 3 维（x, y, yaw）？</strong>
+  <p>因为 <code>robot_localization</code> 的 EKF 把<strong>位置 + 姿态 + 速度 + 角速度 + 加速度</strong>全部作为状态变量联合估计。这意味着它不仅能估计"机器人当前在哪"，还能估计"机器人当前移动速度是多少"——而这些速度信息在预测步骤中又会用来推算下一帧的位置。</p>
+</div>
+
+<h3>3.3 传感器配置：每个传感器"看"状态的哪一部分？</h3>
+
+<p>每个传感器输入（odom0, imu0, odom1）通过一个 <strong>6×15 的布尔矩阵</strong> 来声明它观察了哪些状态变量。矩阵是 6 行（位姿 6DOF）× 15 列（状态向量）。</p>
+
+<p>当前项目的 ekf.yaml 中：</p>
+
+<pre><code># === odom0: 轮式里程计（通过 covariance_relay）= /odom/relay ===
+odom0_config: [false, false, false,   # X, Y, Z ← 不融合位置
+               false, false, false,   # Roll, Pitch, Yaw ← 不融合姿态
+               true,  true,  false,   # Vx, Vy, Vz ← 融合线速度！
+               false, false, true,    # Vroll, Vpitch, Vyaw ← 融合角速度！
+               false, false, false]   # Ax, Ay, Az ← 不融合加速度
+
+# === imu0: 底盘 IMU（通过 covariance_relay）= /imu/relay ===
+imu0_config: [false, false, false,   # X, Y, Z
+              false, false, false,   # Roll, Pitch, Yaw
+              false, false, false,   # Vx, Vy, Vz
+              false, false, true,    # Vroll, Vpitch, Vyaw ← 只融合角速度 Z！
+              false, false, false]   # Ax, Ay, Az ← 不融合加速度！
+
+# === odom1: GPS 绝对位姿 = /odometry/gps ===
+odom1_config: [true,  true,  false,  # X, Y, Z ← 融合绝对位置！
+               false, false, true,   # Roll, Pitch, Yaw ← 融合绝对航向！
+               false, false, false,  # Vx, Vy, Vz
+               false, false, false,  # Vroll, Vpitch, Vyaw
+               false, false, false]  # Ax, Ay, Az
+</code></pre>
+
+<div class="callout callout-warn">
+  <strong>⚠️ 重要理解</strong>
+  <p>你在 config 里写 <code>true</code> 的位置 = "这个传感器的这个数据，请 EKF 拿来更新对应的状态变量"。</p>
+  <p>比如 <code>odom0_config</code> 中 Vx, Vy 为 true：<br>
+  → 意味着"里程计的速度数据应该用于更新 EKF 状态中的 Vx, Vy"<br>
+  → 也就是 EKF 通过里程计测量的速度来修正自己内部的速度估计</p>
+  <p>但是<strong>位置（X, Y）为 false</strong>：<br>
+  → 意味着"里程计的位置数据不用于更新 EKF 的位置"<br>
+  → 因为轮式里程计的位置积分会漂移，只用它速度，不用位置</p>
+  <p>而 GPS 的 <strong>X, Y 为 true</strong>：<br>
+  → 意味着"GPS 的绝对位置用于修正 EKF 的位置估计"<br>
+  → 这就是"GPS 拉回来"的实现方式</p>
+</div>
+
+<h3>3.4 协方差：EKF 的"信任度"调节器</h3>
+
+<p>每个传感器消息里都有一个 <strong>协方差矩阵</strong>。EKF 用这个矩阵来决定"这个传感器有多可信"：</p>
+
+<ul>
+  <li><strong>协方差小</strong> → 传感器很精确 → EKF 非常信任它 → 融合时权重高</li>
+  <li><strong>协方差大</strong> → 传感器噪声大 → EKF 不太信它 → 融合时权重低</li>
+  <li><strong>协方差 = 0</strong> → EKF 理解为"绝对精确，不容置疑" → 其他传感器全被忽略</li>
+</ul>
+
+<div class="callout callout-warn">
+  <strong>⚠️ 这就是协方差注入存在的理由！</strong>
+  <p>底盘驱动发布的 <code>/odom</code> 和 <code>/imu/data_raw</code> 的消息里，<strong>协方差矩阵全是 0</strong>。</p>
+  <p>后果：EKF 认为"里程计绝对精确，IMU 绝对精确，GPS 也绝对精确"——但三个"绝对精确"的传感器数据不可能完全一致，EKF 无法收敛，直接拒绝发布 <code>map→odom</code> TF。</p>
+  <p><code>covariance_relay.py</code> 做的事情很简单：把原始消息的协方差从 0 改成合理的非零值，再转发出去。</p>
+</div>
+
+<h3>3.5 ekf.yaml 中的其他关键参数</h3>
+
+<table>
+  <tr><th>参数</th><th>值</th><th>说明</th></tr>
+  <tr>
+    <td><code>frequency</code></td>
+    <td>5.0</td>
+    <td>EKF 更新频率。Xavier NX 上限 5Hz，v2 中 N100 可以提到 10Hz</td>
+  </tr>
+  <tr>
+    <td><code>two_d_mode</code></td>
+    <td>true</td>
+    <td>2D 模式。忽略 Z, Roll, Pitch 维度（地面车辆用）</td>
+  </tr>
+  <tr>
+    <td><code>sensor_timeout</code></td>
+    <td>0.5</td>
+    <td>传感器数据超时。如果某个传感器超过 0.5s 没新数据，EKF 不再等待直接预测</td>
+  </tr>
+  <tr>
+    <td><code>history_length</code></td>
+    <td><strong>2.0</strong> (float)</td>
+    <td>⚠️ 必须是浮点数！<code>2</code> (int) 在 ROS2 Humble 中会抛 <code>InvalidParameterTypeException</code></td>
+  </tr>
+  <tr>
+    <td><code>process_noise_covariance</code></td>
+    <td>15×15 对角矩阵</td>
+    <td>"运动模型本身有多不可靠"——越大代表 EKF 越容易"质疑"自己的预测</td>
+  </tr>
+  <tr>
+    <td><code>initial_estimate_covariance</code></td>
+    <td>15×15 对角矩阵</td>
+    <td>启动时对初始位姿的置信度。X=1.0 表示"启动时位置不确定度 ±1m"</td>
+  </tr>
+</table>
+
+<h2>四、TF 坐标变换树：理解 map → odom → base_link</h2>
+
+<p>TF 树是 ROS 中最核心但也最容易混淆的概念之一。咱们项目中的 TF 树是这样的：</p>
+
+<div class="flow">map ──(EKF)──→ odom ──(底盘驱动)──→ base_footprint ──→ base_link
+                                                          │
+                                         ┌────────────────┼────────────────┐
+                                         │                │                │
+                                   livox_frame         gps             wheel_*
+                                  (LiDAR 位置)      (GPS 天线位置)
+</div>
+
+<h3>4.1 每个 TF 的含义</h3>
+
+<table>
+  <tr><th>TF 变换</th><th>由谁发布</th><th>含义</th></tr>
+  <tr>
+    <td><code>map → odom</code></td>
+    <td>EKF（ekf_filter_node）</td>
+    <td>已修正的位姿。用 GPS 纠正了里程计的漂移。<br>这是导航的依据。</td>
+  </tr>
+  <tr>
+    <td><code>odom → base_footprint</code></td>
+    <td>底盘驱动（driver_node）</td>
+    <td>纯轮式里程计积分。连续、高频、<strong>但会随时间漂移</strong>。</td>
+  </tr>
+  <tr>
+    <td><code>base_footprint → base_link</code></td>
+    <td>通常由 robot_state_publisher 发布</td>
+    <td>footprint 是机器人在地面上的投影，base_link 是几何中心。通常没有偏移（= 单位变换）</td>
+  </tr>
+  <tr>
+    <td><code>base_link → livox_frame</code></td>
+    <td>static_transform_publisher</td>
+    <td>LiDAR 安装位置 (0.14, 0, 0.12)</td>
+  </tr>
+  <tr>
+    <td><code>base_link → gps</code></td>
+    <td>static_transform_publisher</td>
+    <td>GPS 天线参考点位置 (-0.14, 0, 0.12)</td>
+  </tr>
+</table>
+
+<h3>4.2 为什么要分成 map 和 odom 两个坐标系？</h3>
+
+<p>这是一个非常重要的设计模式，叫做 <strong>TF 分离（TF Separation）</strong>：</p>
+
+<ul>
+  <li><strong>odom 坐标系</strong>：连续、平滑、但会漂移。由里程计积分得到，短期内非常精确。</li>
+  <li><strong>map 坐标系</strong>：全局一致、但可能有跳变。由 GPS 修正得到，长期不漂移。</li>
+  <li><strong>map → odom 变换</strong>：连接这两个世界的桥梁。EKF 不断调整这个变换，使得"odom 坐标系中的误差被 map 坐标系修正"。</li>
+</ul>
+
+<p>这样做的好处是：<strong>odom → base_link 的变换是连续平滑的</strong>（不会因为 GPS 数据而跳变），而 map → odom 变换会平滑地吸收 GPS 的修正。</p>
+
+<div class="callout callout-warn">
+  <strong>⚠️ 这个过程如果出问题，就是代价地图旋转的根源！</strong>
+  <p>如果 EKF 的 yaw 估计不对（比如 GPS 航向融合有问题），<code>map → odom</code> 的旋转部分就会错误。<br>
+  代价地图是建立在 map 坐标系中的——如果 map 的"朝向"和真实世界不对齐，代价地图的方向就错了。<br>
+  方向错了 → DWB 以为障碍物在右边，实际上障碍物在前面 → 所有轨迹撞障碍物 → 原地打转。</p>
+</div>
+
+<h2>五、实战：用命令验证定位层</h2>
+
+<div class="callout callout-tip">
+  <strong>🛠 动手练习（以下命令需要在机器人上执行）</strong>
+</div>
+
+<h3>5.1 检查 TF 树</h3>
+
+<pre><code># 生成 TF 树 PDF
+ros2 run tf2_tools view_frames
+
+# 持续监控 map→odom 的变化（看 yaw 是否稳定）
+ros2 run tf2_ros tf2_echo map odom
+
+# 检查 odom→base_link（看里程计漂移）
+ros2 run tf2_ros tf2_echo odom base_link</code></pre>
+
+<h3>5.2 检查所有传感器输入</h3>
+
+<pre><code># 检查三个输入是否都到达 EKF
+ros2 topic hz /odom/relay /imu/relay /odometry/gps
+
+# 看 GPS 质量（是否为 RTK FIXED）
+ros2 topic echo /gps/fix --once | grep -E "status|covariance"
+
+# 看 GPS 转换后的坐标（orientation = 航向）
+ros2 topic echo /odometry/gps --field pose.pose --once
+
+# 看 EKF 的输出
+ros2 topic echo /odometry/filtered --field pose.pose --once</code></pre>
+
+<h3>5.3 使用诊断探针</h3>
+
+<pre><code># EKF 探针（每 2 秒报告一次状态）
+python3 scripts/ekf_probe.py --rate 2.0</code></pre>
+
+<p><strong>观察什么？</strong></p>
+<ul>
+  <li>所有话题频率是否稳定？</li>
+  <li>GPS 协方差类型：<strong>FIXED（RTK 固定解）</strong> 还是 DGPS/SPS？</li>
+  <li><code>map → odom</code> TF 是否随机器人移动而平滑变化？</li>
+  <li>EKF 是否有 "Failed to meet update rate" 警告？</li>
+</ul>
+
+<h2>六、当前问题分析：代价地图旋转与定位层的关系</h2>
+
+<p>结合我们在第 1 课和第 2 课学到的知识，现在可以更精确地定位代价地图旋转的可能原因了：</p>
+
+<h3>假说 A：GPS 航向不可靠</h3>
+<p>尽管我们把 <code>use_odometry_yaw: false</code> 让 GPS 提供航向，但 GPS 航向本身可能有问题：</p>
+<ul>
+  <li>GPS 在测试时是 DGPS（不是 RTK 固定解）——DGPS 航向精度约 ±3-5°，远不如 RTK 的 ±1°</li>
+  <li><code>yaw_offset = 1.5708</code> 是理论安装值，可能与实际有偏差</li>
+  <li>UM982 驱动可能没有正确发布航向信息到 navsat_transform</li>
+</ul>
+
+<h3>假说 B：EKF 初始化时的 yaw 跳变</h3>
+<p>EKF 启动时 yaw=0（朝东），当第一个 GPS 数据到达时如果实际朝向是北（yaw=π/2），EKF 会瞬间旋转 map 坐标系：</p>
+<ul>
+  <li>这个跳变会让代价地图瞬间"转了一个角度"</li>
+  <li>之后的全局路径规划基于这个旋转后的坐标系</li>
+  <li>DWB 看到障碍物在错误的方向</li>
+</ul>
+
+<h3>假说 C：odom→base_link 的 yaw 漂移</h3>
+<p>底盘驱动的陀螺仪零偏未校准，odom 坐标系本身的 yaw 就在缓慢积分偏离。即使 map→odom 被 GPS 修正了，odom→base_link 的漂移依然存在：</p>
+<ul>
+  <li>最终 <code>map → base_link = map → odom × odom → base_link</code></li>
+  <li>如果 odom→base_link 漂移，整体也漂移</li>
+</ul>
+
+<div class="callout callout-info">
+  <strong>🔍 验证方法（在机器人上执行）</strong>
+  <p>假说 B 验证：启动后立即用 <code>tf2_echo map odom</code> 观察 yaw 是否有跳变</p>
+  <p>假说 C 验证：让机器人静止，用 <code>tf2_echo odom base_link</code> 观察 yaw 是否缓慢变化</p>
+  <p>假说 A 验证：检查 <code>/odometry/gps</code> 中的 orientation 是否正确反映了车头朝向</p>
+</div>
+
+<h2>七、本课小结</h2>
+
+<ul>
+  <li><strong>定位层 = navsat_transform + EKF</strong>，两个节点的输出共同决定机器人对自己的位置认知</li>
+  <li><strong>EKF 的 15 维状态向量</strong> 包含位置、姿态、速度、角速度、加速度</li>
+  <li><strong>odom0_config</strong> 的 true/false 数组告诉 EKF"这个传感器的哪个数据可以用来更新哪个状态变量"</li>
+  <li><strong>协方差</strong> 是 EKF 信任度的调节器——零协方差 = "绝对精确" = EKF 崩溃</li>
+  <li><strong>TF 分离设计</strong>（map vs odom）让 EKF 能平滑地修正漂移而不引起跳变</li>
+  <li>当前问题的排查方向：确认 GPS 航向质量 → 检查 EKF 初始化 yaw 跳变 → 检查 odom 底板漂移</li>
+</ul>
+
+<h2>八、下节课预告</h2>
+
+<p>第 3 课我们将进入 <strong>代价地图层</strong>，深入理解：</p>
+<ul>
+  <li>STVL 的 3D 体素网格怎么工作</li>
+  <li>时间衰减的机制</li>
+  <li>代价地图如何影响全局/局部路径规划</li>
+</ul>
+
+<blockquote>
+  <strong>🤔 想确认一下你的理解</strong>
+  <p>在你继续前，问问自己：</p>
+  <ol>
+    <li>EKF 的 <code>odom0_config</code> 中为什么 Vx, Vy 是 true，而 X, Y 是 false？</li>
+    <li>如果 <code>/odometry/gps</code> 的协方差很大，EKF 会更多地相信它还是更少？</li>
+    <li>为什么 <code>map → odom</code> 是 EKF 发布，而 <code>odom → base_link</code> 是底盘驱动发布？</li>
+  </ol>
+  <details>
+    <summary>点击展开答案</summary>
+    <ol>
+      <li>轮式里程计的位置会因打滑/轮径误差而累积漂移，但短期速度相对可靠。所以只取它的速度信息，不用位置。</li>
+      <li>协方差越大 → EKF 越不信任它 → 融合权重越低。GPS 协方差大时，EKF 主要靠里程计/IMU 的预测。</li>
+      <li>因为 map→odom 需要全局修正（融合 GPS 后），而 odom→base_link 只需要纯里程计积分，两者分开后底盘驱动可以专注于连续平滑的运动估计。</li>
+    </ol>
+  </details>
+</blockquote>
+
+<p style="color: var(--muted); text-align: center; margin-top: 2rem;">
+  <a href="lessons/0001-data-flow-overview.html">← 第 1 课：数据流全景</a> ·
+  <a href="lessons/0002-localization-layer.html">第 2 课</a> ·
+  <a href="reference/architecture-reference.html">架构参考</a>
+</p>
+
+</body>
+</html>
